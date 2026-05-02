@@ -16,6 +16,15 @@ func NewHandler(useCase port.UseCase) *Handler {
 	return &Handler{useCase: useCase}
 }
 
+func (h *Handler) Audit(c *fiber.Ctx) error {
+	var body domain.Task
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "audit log"})
+}
+
 func (h *Handler) Create(c *fiber.Ctx) error {
 	var body struct {
 		Title string `json:"title"`

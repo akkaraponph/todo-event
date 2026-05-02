@@ -47,6 +47,7 @@ func (r *MongoRepository) Save(ctx context.Context, task domain.Task) mo.Result[
 	if _, err := col.InsertOne(ctx, task); err != nil {
 		return mo.Err[struct{}](err)
 	}
+
 	return mo.Ok(struct{}{})
 }
 

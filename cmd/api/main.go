@@ -40,9 +40,13 @@ func main() {
 	taskRepo := taskadapter.NewMongoRepository(clientIO)
 
 	bus := event.NewEventBus()
-	saveHandler := taskadapter.NewSaveHandler(taskRepo)
-	bus.Subscribe(taskdomain.EventCreated, saveHandler)
-	bus.Subscribe(taskdomain.EventStatusChanged, saveHandler)
+	// saveHandler := taskadapter.NewSaveHandler(taskRepo)
+	// bus.Subscribe(taskdomain.EventCreated, saveHandler)
+
+	// bus.Subscribe(taskdomain.EventStatusChanged, saveHandler)
+
+	auditHandler := taskadapter.NewAuditHandler()
+	bus.Subscribe(taskdomain.EventCreated, auditHandler)
 
 	taskService := taskapplication.NewService(taskRepo, bus)
 	taskHandler := taskhttp.NewHandler(taskService)

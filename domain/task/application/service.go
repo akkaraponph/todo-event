@@ -48,6 +48,12 @@ func (s *Service) CreateTask(ctx context.Context, title string) mo.Result[domain
 		return mo.Err[domain.Task](err)
 	}
 	task := domain.NewTask(title)
+	// newTask := s.repo.Save(ctx, task)
+	s.repo.Save(ctx, task)
+
+	// if newTask.IsError() {
+	// 	return mo.Err[domain.Task](newTask.Error())
+	// }
 	s.publisher.Publish(ctx, event.Event{Type: domain.EventCreated, Payload: task})
 	return mo.Ok(task)
 }
