@@ -4,10 +4,12 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"todoe/domain/task/domain"
 )
@@ -36,37 +38,84 @@ func (r *MongoRepository) collection() (*mongo.Collection, error) {
 	if either.IsLeft() {
 		return nil, either.MustLeft()
 	}
-	return either.MustRight().Database("todoe").Collection("tasks"), nil
+	// return either.MustRight().Database("todoe").Collection("tasks"), nil
+	return either.MustRight().Database("todoe").Collection("task_events"), nil
 }
 
-func (r *MongoRepository) Save(ctx context.Context, task domain.Task) mo.Result[struct{}] {
+// func (r *MongoRepository) Save(ctx context.Context, task domain.Task) mo.Result[struct{}] {
+// 	col, err := r.collection()
+// 	if err != nil {
+// 		return mo.Err[struct{}](err)
+// 	}
+// 	if _, err := col.InsertOne(ctx, task); err != nil {
+// 		return mo.Err[struct{}](err)
+// 	}
+// 	return mo.Ok(struct{}{})
+// }
+
+func (r *MongoRepository) Append(ctx context.Context, aggregateID bson.ObjectID, eventType string, payload any) mo.Result[struct{}] {
 	col, err := r.collection()
 	if err != nil {
 		return mo.Err[struct{}](err)
 	}
-	if _, err := col.InsertOne(ctx, task); err != nil {
+	raw, err := bson.Marshal(payload)
+	if err != nil {
+		return mo.Err[struct{}](err)
+	}
+	e := domain.StoredEvent{
+		ID:          bson.NewObjectID(),
+		AggregateID: aggregateID,
+		Type:        eventType,
+		Payload:     raw,
+		CreatedAt:   time.Now(),
+	}
+	if _, err := col.InsertOne(ctx, e); err != nil {
 		return mo.Err[struct{}](err)
 	}
 	return mo.Ok(struct{}{})
 }
 
 // FindAll returns only current task state — leaf records not referenced as origin_id by any other task.
+// func (r *MongoRepository) FindAll(ctx context.Context) mo.Result[[]domain.Task] {
+// 	col, err := r.collection()
+// 	if err != nil {
+// 		return mo.Err[[]domain.Task](err)
+// 	}
+// 	pipeline := mongo.Pipeline{
+// 		bson.D{{Key: "$lookup", Value: bson.D{
+// 			{Key: "from", Value: "tasks"},
+// 			{Key: "localField", Value: "_id"},
+// 			{Key: "foreignField", Value: "origin_id"},
+// 			{Key: "as", Value: "children"},
+// 		}}},
+// 		bson.D{{Key: "$match", Value: bson.D{
+// 			{Key: "children", Value: bson.D{{Key: "$size", Value: 0}}},
+// 		}}},
+// 		bson.D{{Key: "$project", Value: bson.D{{Key: "children", Value: 0}}}},
+// 	}
+// 	cursor, err := col.Aggregate(ctx, pipeline)
+// 	if err != nil {
+// 		return mo.Err[[]domain.Task](err)
+// 	}
+// 	defer cursor.Close(ctx)
+// 	var tasks []domain.Task
+// 	if err := cursor.All(ctx, &tasks); err != nil {
+// 		return mo.Err[[]domain.Task](err)
+// 	}
+// 	return mo.Ok(tasks)
+// }
+
 func (r *MongoRepository) FindAll(ctx context.Context) mo.Result[[]domain.Task] {
 	col, err := r.collection()
 	if err != nil {
 		return mo.Err[[]domain.Task](err)
 	}
 	pipeline := mongo.Pipeline{
-		bson.D{{Key: "$lookup", Value: bson.D{
-			{Key: "from", Value: "tasks"},
-			{Key: "localField", Value: "_id"},
-			{Key: "foreignField", Value: "origin_id"},
-			{Key: "as", Value: "children"},
+		bson.D{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
+		bson.D{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$aggregate_id"},
+			{Key: "events", Value: bson.D{{Key: "$push", Value: "$$ROOT"}}},
 		}}},
-		bson.D{{Key: "$match", Value: bson.D{
-			{Key: "children", Value: bson.D{{Key: "$size", Value: 0}}},
-		}}},
-		bson.D{{Key: "$project", Value: bson.D{{Key: "children", Value: 0}}}},
 	}
 	cursor, err := col.Aggregate(ctx, pipeline)
 	if err != nil {
@@ -74,8 +123,19 @@ func (r *MongoRepository) FindAll(ctx context.Context) mo.Result[[]domain.Task] 
 	}
 	defer cursor.Close(ctx)
 	var tasks []domain.Task
-	if err := cursor.All(ctx, &tasks); err != nil {
-		return mo.Err[[]domain.Task](err)
+	for cursor.Next(ctx) {
+		var group struct {
+			AggregateID bson.ObjectID        `bson:"_id"`
+			Events      []domain.StoredEvent `bson:"events"`
+		}
+		if err := cursor.Decode(&group); err != nil {
+			return mo.Err[[]domain.Task](err)
+		}
+		task, err := domain.Apply(group.AggregateID, group.Events)
+		if err != nil {
+			return mo.Err[[]domain.Task](err)
+		}
+		tasks = append(tasks, task)
 	}
 	return mo.Ok(tasks)
 }
@@ -85,8 +145,20 @@ func (r *MongoRepository) FindByID(ctx context.Context, id bson.ObjectID) mo.Res
 	if err != nil {
 		return mo.Err[domain.Task](err)
 	}
-	var task domain.Task
-	if err := col.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&task); err != nil {
+	cursor, err := col.Find(ctx,
+		bson.D{{Key: "aggregate_id", Value: id}},
+		options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}),
+	)
+	if err != nil {
+		return mo.Err[domain.Task](err)
+	}
+	defer cursor.Close(ctx)
+	var events []domain.StoredEvent
+	if err := cursor.All(ctx, &events); err != nil {
+		return mo.Err[domain.Task](err)
+	}
+	task, err := domain.Apply(id, events)
+	if err != nil {
 		return mo.Err[domain.Task](err)
 	}
 	return mo.Ok(task)
